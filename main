@@ -1,0 +1,326 @@
+import json
+import os
+import threading
+import time
+
+from kivy.app import App
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.scrollview import ScrollView
+from kivy.uix.label import Label
+from kivy.uix.button import Button
+from kivy.uix.textinput import TextInput
+from kivy.uix.tabbedpanel import TabbedPanel, TabbedPanelItem
+from kivy.uix.popup import Popup
+from kivy.core.window import Window
+from kivy.utils import get_color_from_hex
+
+# Настройка темно-фиолетовой темы
+Window.clearcolor = get_color_from_hex("#14111f")
+
+CONFIG_FILE = "config.json"
+PROFILES_FILE = "profiles.json"
+
+
+class AppGuidePopup(Popup):
+    """Окно подробной справки по вкладкам"""
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.title = "📖 Руководство по программе"
+        self.size_hint = (0.9, 0.8)
+        self.background_color = get_color_from_hex("#1f1b2e")
+
+        layout = BoxLayout(orientation='vertical', padding=10, spacing=10)
+
+        # Переключатели вкладок справки
+        nav_box = BoxLayout(size_hint_y=None, height=40, spacing=5)
+        for tab_name in ["Главная", "Настройки", "Профили"]:
+            btn = Button(
+                text=tab_name,
+                background_normal='',
+                background_color=get_color_from_hex("#7b2cbf")
+            )
+            btn.bind(on_release=lambda instance, name=tab_name: self.show_info(name))
+            nav_box.add_widget(btn)
+
+        layout.add_widget(nav_box)
+
+        scroll = ScrollView()
+        self.info_label = Label(
+            text="",
+            color=get_color_from_hex("#c77dff"),
+            text_size=(Window.width * 0.8, None),
+            size_hint_y=None,
+            halign="left",
+            valign="top"
+        )
+        self.info_label.bind(texture_size=self.info_label.setter('size'))
+        scroll.add_widget(self.info_label)
+        layout.add_widget(scroll)
+
+        close_btn = Button(
+            text="Понятно 👍",
+            size_hint_y=None,
+            height=45,
+            background_normal='',
+            background_color=get_color_from_hex("#7b2cbf")
+        )
+        close_btn.bind(on_release=self.dismiss)
+        layout.add_widget(close_btn)
+
+        self.content = layout
+        self.show_info("Главная")
+
+    def show_info(self, tab_name):
+        guides = {
+            "Главная": (
+                "🎯 ВКЛАДКА «ГЛАВНАЯ»\n\n"
+                "• СТАТУС: Отображает текущее состояние кликера (ВЫКЛЮЧЕН / РАБОТАЕТ).\n\n"
+                "• Конфигурация: Показывает текущие активные параметры кликера.\n\n"
+                "• Кнопка «ЗАПУСТИТЬ»: Включает или останавливает автоматическое нажатие.\n\n"
+                "• Кнопка «Справка по программе»: Открывает данное руководство."
+            ),
+            "Настройки": (
+                "⚙️ ВКЛАДКА «НАСТРОЙКИ»\n\n"
+                "1. Скорость кликера:\n"
+                "   Укажите задержку между кликами в секундах (например, 0.1 сек).\n\n"
+                "2. Режим кликов:\n"
+                "   Выберите одиночные или двойные нажатия.\n\n"
+                "⚠️ Не забудьте нажать «Сохранить настройки»!"
+            ),
+            "Профили": (
+                "💾 ВКЛАДКА «ПРОФИЛИ»\n\n"
+                "Позволяет сохранять и загружать готовые наборы настроек под разные задачи.\n\n"
+                "• Введите название и нажмите «Сохранить».\n"
+                "• Используйте «Загрузить» или «Удалить» для управления сохраненными пресетами."
+            )
+        }
+        self.info_label.text = guides.get(tab_name, "")
+
+
+class AutoClickerMobile(TabbedPanel):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.do_default_tab = False
+        self.background_color = get_color_from_hex("#1f1b2e")
+
+        self.is_clicking = False
+        self.delay_sec = 0.1
+        self.click_type = "Одиночный"
+
+        self.load_config()
+
+        # Создаем вкладки
+        self.tab_main = TabbedPanelItem(text="Главная")
+        self.tab_settings = TabbedPanelItem(text="Настройки")
+        self.tab_profiles = TabbedPanelItem(text="Профили")
+
+        self.build_main()
+        self.build_settings()
+        self.build_profiles()
+
+        self.add_widget(self.tab_main)
+        self.add_widget(self.tab_settings)
+        self.add_widget(self.tab_profiles)
+
+    def build_main(self):
+        layout = BoxLayout(orientation='vertical', padding=15, spacing=10)
+
+        # Заголовок
+        layout.add_widget(Label(
+            text="АВТОКЛИКЕР",
+            font_size='22sp',
+            bold=True,
+            color=get_color_from_hex("#e0aaff"),
+            size_hint_y=None,
+            height=30
+        ))
+        layout.add_widget(Label(
+            text="Автор: тг @banan76",
+            font_size='12sp',
+            color=get_color_from_hex("#c77dff"),
+            size_hint_y=None,
+            height=20
+        ))
+
+        # Статус
+        self.status_label = Label(
+            text="ВЫКЛЮЧЕН",
+            font_size='24sp',
+            bold=True,
+            color=get_color_from_hex("#ef233c"),
+            size_hint_y=None,
+            height=50
+        )
+        layout.add_widget(self.status_label)
+
+        # Инфо
+        self.info_label = Label(
+            text="",
+            color=get_color_from_hex("#c77dff"),
+            size_hint_y=None,
+            height=80
+        )
+        self.update_info_text()
+        layout.add_widget(self.info_label)
+
+        # Кнопка старта
+        self.toggle_btn = Button(
+            text="ЗАПУСТИТЬ",
+            font_size='18sp',
+            bold=True,
+            background_normal='',
+            background_color=get_color_from_hex("#7b2cbf"),
+            size_hint_y=None,
+            height=55
+        )
+        self.toggle_btn.bind(on_release=self.toggle_clicking)
+        layout.add_widget(self.toggle_btn)
+
+        # Справка
+        guide_btn = Button(
+            text="📖 Справка по программе",
+            bold=True,
+            background_normal='',
+            background_color=get_color_from_hex("#3d405b"),
+            size_hint_y=None,
+            height=45
+        )
+        guide_btn.bind(on_release=lambda x: AppGuidePopup().open())
+        layout.add_widget(guide_btn)
+
+        self.tab_main.add_widget(layout)
+
+    def build_settings(self):
+        layout = BoxLayout(orientation='vertical', padding=15, spacing=15)
+
+        layout.add_widget(Label(text="Задержка между кликами (сек):", size_hint_y=None, height=25))
+        self.delay_input = TextInput(
+            text=str(self.delay_sec),
+            multiline=False,
+            input_filter='float',
+            size_hint_y=None,
+            height=40
+        )
+        layout.add_widget(self.delay_input)
+
+        save_btn = Button(
+            text="Сохранить настройки",
+            background_normal='',
+            background_color=get_color_from_hex("#3a5a40"),
+            size_hint_y=None,
+            height=45
+        )
+        save_btn.bind(on_release=self.apply_settings)
+        layout.add_widget(save_btn)
+
+        self.tab_settings.add_widget(layout)
+
+    def build_profiles(self):
+        layout = BoxLayout(orientation='vertical', padding=15, spacing=10)
+
+        in_box = BoxLayout(size_hint_y=None, height=40, spacing=5)
+        self.prof_input = TextInput(hint_text="Имя профиля...", multiline=False)
+        save_p_btn = Button(
+            text="Сохранить",
+            size_hint_x=None,
+            width=100,
+            background_normal='',
+            background_color=get_color_from_hex("#7b2cbf")
+        )
+        save_p_btn.bind(on_release=self.save_profile)
+        in_box.add_widget(self.prof_input)
+        in_box.add_widget(save_p_btn)
+        layout.add_widget(in_box)
+
+        self.profiles_container = BoxLayout(orientation='vertical', spacing=5)
+        scroll = ScrollView()
+        scroll.add_widget(self.profiles_container)
+        layout.add_widget(scroll)
+
+        self.refresh_profiles_list()
+        self.tab_profiles.add_widget(layout)
+
+    def update_info_text(self):
+        self.info_label.text = (
+            f"Текущая конфигурация:\n"
+            f"• Тип: {self.click_type}\n"
+            f"• Интервал: {self.delay_sec} сек."
+        )
+
+    def apply_settings(self, *args):
+        try:
+            self.delay_sec = max(float(self.delay_input.text), 0.01)
+        except ValueError:
+            self.delay_sec = 0.1
+        self.update_info_text()
+        self.save_config()
+
+    def save_config(self):
+        data = {"delay_sec": self.delay_sec, "click_type": self.click_type}
+        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+
+    def load_config(self):
+        if os.path.exists(CONFIG_FILE):
+            try:
+                with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    self.delay_sec = data.get("delay_sec", 0.1)
+                    self.click_type = data.get("click_type", "Одиночный")
+            except Exception:
+                pass
+
+    def save_profile(self, *args):
+        name = self.prof_input.text.strip()
+        if not name:
+            return
+        profiles = self.load_profiles_data()
+        profiles[name] = {"delay_sec": self.delay_sec, "click_type": self.click_type}
+        with open(PROFILES_FILE, "w", encoding="utf-8") as f:
+            json.dump(profiles, f, ensure_ascii=False, indent=4)
+        self.prof_input.text = ""
+        self.refresh_profiles_list()
+
+    def load_profiles_data(self):
+        if os.path.exists(PROFILES_FILE):
+            try:
+                with open(PROFILES_FILE, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                return {}
+        return {}
+
+    def refresh_profiles_list(self):
+        self.profiles_container.clear_widgets()
+        profiles = self.load_profiles_data()
+        for p_name in profiles:
+            btn = Button(
+                text=f"Загрузить: {p_name}",
+                size_hint_y=None,
+                height=40,
+                background_normal='',
+                background_color=get_color_from_hex("#2b2d42")
+            )
+            self.profiles_container.add_widget(btn)
+
+    def toggle_clicking(self, *args):
+        self.is_clicking = not self.is_clicking
+        if self.is_clicking:
+            self.status_label.text = "РАБОТАЕТ"
+            self.status_label.color = get_color_from_hex("#52b788")
+            self.toggle_btn.text = "ОСТАНОВИТЬ"
+            self.toggle_btn.background_color = get_color_from_hex("#d90429")
+        else:
+            self.status_label.text = "ВЫКЛЮЧЕН"
+            self.status_label.color = get_color_from_hex("#ef233c")
+            self.toggle_btn.text = "ЗАПУСТИТЬ"
+            self.toggle_btn.background_color = get_color_from_hex("#7b2cbf")
+
+
+class MainApp(App):
+    def build(self):
+        return AutoClickerMobile()
+
+
+if __name__ == "__main__":
+    MainApp().run()
